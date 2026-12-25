@@ -1,4 +1,3 @@
-
 <!DOCTYPE html>
 <html lang="en">
 <head>
@@ -26,9 +25,12 @@ canvas{display:block}
 <div id="speedo" style="position:fixed;left:12px;bottom:calc(246px + env(safe-area-inset-bottom,0px));font-size:24px;font-weight:bold;color:#fff;text-shadow:0 2px 4px #000">0 km/h</div>
 <canvas id="map" width="150" height="150" style="position:fixed;left:12px;bottom:calc(96px + env(safe-area-inset-bottom,0px));width:140px;height:140px;border-radius:50%;border:3px solid #111"></canvas>
 <label style="position:fixed;right:12px;bottom:calc(142px + env(safe-area-inset-bottom,0px));background:#3b2410;color:#fff;border:2px solid #ffd12a;border-radius:8px;padding:8px 12px;font:bold 14px Georgia,serif;cursor:pointer"><span id="songLabel">Choose my song</span><input id="song" type="file" accept="audio/*" style="position:absolute;width:1px;height:1px;opacity:0"></label>
+<div style="position:fixed;right:12px;top:calc(150px + env(safe-area-inset-top,0px));background:#ffefc9ee;color:#3b2410;padding:8px;border-radius:8px;text-align:right;font-size:13px;z-index:2">
+<div id="info">Connecting...</div></div>
 <div id="help">W/S drive and brake · A/D steer · Space handbrake · Shift drift · C change car · Click and move mouse to look · Esc frees mouse</div>
 <div id="pad"><div><button data-k="KeyA" aria-label="Steer left">◀</button><button data-k="KeyD" aria-label="Steer right">▶</button></div><div><button data-k="Shift" aria-label="Drift" style="font-size:14px">Drift</button><button data-k="Space" aria-label="Handbrake">✋</button><button data-k="KeyS" aria-label="Brake">▼</button><button data-k="KeyW" aria-label="Accelerate">▲</button></div></div>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/peerjs@1.5.4/dist/peerjs.min.js"></script>
 <script>
 const T=THREE, scene=new T.Scene();
 scene.background=new T.Color(0x9fd6ef);
@@ -342,7 +344,31 @@ function onPeers({peers}){
   for(const[id,f]of friends)if(!here.has(id)){scene.remove(f.g);friends.delete(id)}
   online.textContent=friends.size?'Friends online: '+friends.size:'Playing solo';
 }
-if(window.claude&&window.claude.use)window.claude.use('room').then(r=>{if(!r)return;room=r;r.onPeers(onPeers,()=>{online.textContent='Online play unavailable'})});
+// Room codes over PeerJS: the host relays everyone's position to everyone
+const $=id=>document.getElementById(id),info=$('info');
+let net=null,others={};
+const show=()=>onPeers({peers:Object.entries(others).map(([peer,presence])=>({peer,presence,kind:'viewer',sameTab:false}))});
+const LOBBY='banswara-drive-8364c10db9';
+function reset(msg){const old=net;net=null;room=null;others={};if(old)old.destroy();show();info.textContent=msg}
+function again(){reset('Reconnecting...');setTimeout(()=>{if(!net)start(true)},800+Math.random()*2000)}
+function start(hosting){
+  if(!window.Peer){info.textContent='Online service did not load';return}
+  const me=hosting?new Peer(LOBBY):new Peer(),conns=new Set();net=me;
+  const mine=()=>net===me;
+  me.on('error',e=>{if(!mine())return;
+    if(hosting&&e.type==='unavailable-id'){reset('Joining friends...');start(false)}else again()});
+  me.on('open',()=>{if(!mine())return;
+    if(hosting){info.textContent='Online. Waiting for friends';
+      room={presence(d){for(const c of conns)if(c.open)c.send({all:Object.assign({},others,{host:d}),you:c.peer});return Promise.resolve()}};
+      me.on('connection',c=>{c.on('data',d=>{if(mine()&&d&&typeof d==='object'&&(conns.size<8||conns.has(c))){conns.add(c);others[c.peer]=d;show()}});
+        c.on('close',()=>{conns.delete(c);delete others[c.peer];if(mine())show()})})}
+    else{const c=me.connect(LOBBY);
+      c.on('open',()=>{info.textContent='Online';room={presence(d){if(c.open)c.send(d);return Promise.resolve()}}});
+      c.on('data',m=>{if(!mine()||!m||!m.all)return;others=Object.assign({},m.all);delete others[m.you];show()});
+      c.on('close',()=>{if(mine())again()})}
+  });
+}
+start(true);
 function sync(dt){
   for(const f of friends.values()){const d=f.d,k=Math.min(1,dt*10);
     f.g.position.x+=(num(d.x)-f.g.position.x)*k;f.g.position.z+=(num(d.z)-f.g.position.z)*k;f.g.rotation.y=num(d.h)}
